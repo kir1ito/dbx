@@ -56,10 +56,10 @@ jobs:
       - name: Build the NSIS installer
         # Runs in PowerShell on purpose: openssl-sys builds OpenSSL with perl and
         # needs the runner's Strawberry Perl, which a bash step puts behind Git
-        # Bash's MSYS perl. createUpdaterArtifacts needs the updater signing key
-        # that release.yml reads from secrets, so the artifacts are off for
-        # these unversioned dev builds.
-        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        # Bash's MSYS perl. tauri.main-build.conf.json turns off
+        # createUpdaterArtifacts, which needs the updater signing key that
+        # release.yml reads from secrets.
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config .github/tauri-main-build.conf.json
 
       - name: Verify Windows executable stack reserve
         shell: pwsh
