@@ -27,8 +27,87 @@ jobs:
       # The app needs an 8 MiB stack; the check below fails the run if this flag
       # is dropped, matching what release.yml builds.
       RUSTFLAGS: -C link-arg=/STACK:8388608
+      # Hashes pinned by tauri-bundler 2.11.4 (crates/tauri-bundler/src/bundle/windows/nsis/mod.rs).
+      NSIS_ZIP_SHA1: EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D
+      NSIS_UTILS_SHA1: 75197FEE3C6A814FE035788D1C34EAD39349B860
     steps:
       - uses: actions/checkout@v7
+
+      # The runner's copy of nsis-3.11.zip failed tauri's SHA-1 check on every
+      # attempt, which only surfaced after a ~50 minute compile. Fetching the
+      # toolset first turns that into a fast, explicit failure and lets the
+      # cache keep the download off later runs.
+      - name: Cache the NSIS toolset
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\tauri\NSIS
+          key: nsis-3.11-${{ env.NSIS_ZIP_SHA1 }}
+
+      - name: Prepare the NSIS toolset
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:LOCALAPPDATA "tauri"
+          $nsis = Join-Path $tools "NSIS"
+          $utils = Join-Path $nsis "Plugins\x86-unicode\additional\nsis_tauri_utils.dll"
+          $required = @(
+            "makensis.exe",
+            "Bin\makensis.exe",
+            "Stubs\lzma-x86-unicode",
+            "Stubs\lzma_solid-x86-unicode",
+            "Include\MUI2.nsh",
+            "Include\FileFunc.nsh",
+            "Include\x64.nsh",
+            "Include\nsDialogs.nsh",
+            "Include\WinMessages.nsh",
+            "Include\Win\COM.nsh",
+            "Include\Win\Propkey.nsh",
+            "Include\Win\RestartManager.nsh"
+          )
+
+          function Test-Sha1($path, $expected) {
+            if (!(Test-Path -LiteralPath $path)) { return $false }
+            (Get-FileHash -LiteralPath $path -Algorithm SHA1).Hash -eq $expected.ToUpperInvariant()
+          }
+
+          function Get-Verified($url, $out, $sha1) {
+            for ($i = 1; $i -le 5; $i++) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -TimeoutSec 300
+                if (Test-Sha1 $out $sha1) { return }
+                "attempt $i`: hash mismatch"
+              } catch {
+                "attempt $i`: $_"
+              }
+              Start-Sleep -Seconds 5
+            }
+            throw "could not download a valid $url"
+          }
+
+          $ready = (Test-Path -LiteralPath $nsis) -and
+            ($null -eq ($required | Where-Object { !(Test-Path (Join-Path $nsis $_)) })) -and
+            (Test-Sha1 $utils $env:NSIS_UTILS_SHA1)
+          if ($ready) {
+            "NSIS toolset already installed at $nsis"
+            return
+          }
+
+          Remove-Item -Recurse -Force $nsis -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+
+          $zip = Join-Path $env:RUNNER_TEMP "nsis-3.11.zip"
+          Get-Verified "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip" $zip $env:NSIS_ZIP_SHA1
+          $stage = Join-Path $env:RUNNER_TEMP "nsis-stage"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+          Move-Item -LiteralPath (Join-Path $stage "nsis-3.11") -Destination $nsis
+
+          $dll = Join-Path $env:RUNNER_TEMP "nsis_tauri_utils.dll"
+          Get-Verified "https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll" $dll $env:NSIS_UTILS_SHA1
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $utils) | Out-Null
+          Copy-Item -LiteralPath $dll -Destination $utils -Force
+
+          if (!(Test-Sha1 $utils $env:NSIS_UTILS_SHA1)) { throw "nsis_tauri_utils.dll did not verify" }
+          "NSIS toolset ready at $nsis"
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
