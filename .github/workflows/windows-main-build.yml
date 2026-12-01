@@ -1,0 +1,73 @@
+# Builds the Windows installer on every push to main and keeps it as an Actions
+# artifact. Unlike release.yml this does not sign, does not touch a release, and
+# does not build the Linux/macOS packages: a fork has none of the signing
+# credentials, and nothing here is meant to be published.
+name: Windows main build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-main-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: "0"
+      # The app needs an 8 MiB stack; the check below fails the run if this flag
+      # is dropped, matching what release.yml builds.
+      RUSTFLAGS: -C link-arg=/STACK:8388608
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Install frontend dependencies
+        run: pnpm install
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./ -> target"
+          key: windows-main-x64
+          cache-targets: false
+
+      - name: Build the NSIS installer
+        # createUpdaterArtifacts needs the updater signing key that release.yml
+        # reads from secrets; a fork does not have it, so the artifacts are off
+        # for these unversioned dev builds.
+        shell: bash
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Verify Windows executable stack reserve
+        shell: pwsh
+        run: ./.github/scripts/assert-windows-stack-reserve.ps1 -BinaryPath "target/x86_64-pc-windows-msvc/release/dbx.exe"
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbx-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
